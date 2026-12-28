@@ -31,10 +31,22 @@ def run():
             with psycopg.connect(host='127.0.0.1',port=port,user='pilot_test_admin',dbname='postgres',autocommit=True,connect_timeout=5) as db:
                 assert db.execute("SHOW unix_socket_directories").fetchone() == ('',)
                 db.execute((ROOT/'supabase/tests/auth-fixture.sql').read_text())
+                def release_check(name):
+                    return db.execute((ROOT / 'supabase/checks' / name).read_text()).fetchone() == (True,)
+
                 for migration in sorted((ROOT/'supabase/migrations').glob('*.sql')):
+                    if migration.name == '202612270001_due_reminders.sql':
+                        assert release_check('009_preflight.sql')
+                        assert not release_check('009_postflight.sql')
                     db.execute(migration.read_text(encoding='utf-8'))
                     if migration.name.endswith('_auth_foundation.sql'):
                         assert all(db.execute((ROOT/'supabase/checks/before_projects.sql').read_text()).fetchone())
+                assert release_check('009_postflight.sql')
+                assert not release_check('009_preflight.sql')
+                with db.transaction(force_rollback=True):
+                    db.execute('grant execute on function public.get_due_reminders(timestamptz,uuid,integer) to anon')
+                    assert not release_check('009_postflight.sql')
+                assert release_check('009_postflight.sql')
                 tests(db)
         finally:
             pg('pg_ctl', '-D', data, '-m', 'fast', '-w', 'stop')

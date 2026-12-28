@@ -1,0 +1,107 @@
+name: Pilot Pages
+
+on:
+  workflow_dispatch:
+    inputs:
+      reviewed_commit:
+        description: Full main SHA approved for publication
+        required: true
+        type: string
+      verified_schema:
+        description: Separately verified migration filename
+        required: true
+        type: string
+      sql_sha256:
+        description: Reviewed migration digest (LF)
+        required: true
+        type: string
+      config_sha256:
+        description: Reviewed public configuration digest
+        required: true
+        type: string
+
+permissions: {}
+concurrency:
+  group: pilot-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main' && inputs.reviewed_commit == github.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    environment: pilot-release
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - name: Require successful push CI on this revision
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          result=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow pilot-ci.yml \
+            --branch main --event push --commit "$GITHUB_SHA" --limit 1 --json conclusion --jq '.[0].conclusion')
+          test "$result" = success
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /web/src/
+            /web/public/
+            /web/scripts/check-build.mjs
+            /web/scripts/pages-release.mjs
+            /web/index.html
+            /web/package.json
+            /web/pnpm-lock.yaml
+            /web/pnpm-workspace.yaml
+            /web/vite.config.ts
+            /web/tsconfig.json
+            /supabase/migrations/*.sql
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+        with:
+          package_json_file: web/package.json
+          run_install: false
+          cache: false
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Build and verify the approved public configuration
+        env:
+          BASE_PATH: /task-reminder/
+          VITE_SUPABASE_URL: ${{ vars.PILOT_SUPABASE_URL }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.PILOT_SUPABASE_PUBLISHABLE_KEY }}
+          REVIEWED_SCHEMA: ${{ inputs.verified_schema }}
+          REVIEWED_SQL: ${{ inputs.sql_sha256 }}
+          REVIEWED_CONFIG: ${{ inputs.config_sha256 }}
+        run: |
+          pnpm run build
+          pnpm run check:build
+          node scripts/pages-release.mjs >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: web/dist
+          retention-days: 1
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - id: publish
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
