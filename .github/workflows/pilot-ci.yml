@@ -1,0 +1,91 @@
+name: Pilot CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: web
+    env:
+      BASE_PATH: /
+      VITE_SUPABASE_URL: https://fixture.supabase.co
+      VITE_SUPABASE_PUBLISHABLE_KEY: sb_publishable_fixture
+    steps:
+      - name: Check out pilot test inputs only
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /web/src/
+            /web/public/
+            /web/tests/
+            /web/scripts/*-core.mjs
+            /web/scripts/check-build.mjs
+            /web/index.html
+            /web/package.json
+            /web/pnpm-lock.yaml
+            /web/pnpm-workspace.yaml
+            /web/*.config.ts
+            /web/eslint.config.js
+            /web/tsconfig.json
+            /ops/test_pilot_security.py
+            /ops/pilot_*checks.py
+            /supabase/migrations/*.sql
+            /supabase/checks/*.sql
+            /supabase/tests/auth-fixture.sql
+            /.browser-automation/validate-104.mjs
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+        with:
+          package_json_file: web/package.json
+          run_install: false
+          cache: false
+
+      - name: Install locked pilot dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Types and lint
+        run: |
+          pnpm run typecheck
+          pnpm run lint
+
+      - name: Unit tests, synthetic API contracts and artifact guard tests
+        run: |
+          pnpm run test
+          node --test tests/*.test.mjs
+
+      - name: Compile and audit the fixture build
+        run: |
+          pnpm run build
+          pnpm run check:build
+
+      - name: Verify SQL, RLS and RPCs in a disposable loopback cluster
+        working-directory: .
+        run: |
+          python3 -m venv "$RUNNER_TEMP/pilot-db"
+          py="$RUNNER_TEMP/pilot-db/bin/python"
+          "$py" -m pip install --only-binary=:all: --no-deps psycopg==3.3.9 psycopg-binary==3.3.9 typing-extensions==4.16.0
+          export PG_BIN="$(pg_config --bindir)"
+          test -x "$PG_BIN/initdb"
+          "$py" ops/test_pilot_security.py
+
+      - name: Install the locked Playwright engines on the disposable runner
+        run: pnpm exec playwright install --with-deps chromium firefox webkit
+
+      - name: Chromium, Firefox and WebKit including axe
+        run: pnpm run test:browser --workers=2 --forbid-only
