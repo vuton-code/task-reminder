@@ -22,9 +22,14 @@ def run():
         with socket.socket() as sock:
             sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
         pg('initdb', '-D', data, '-U', 'pilot_test_admin', '--auth=trust', '--no-locale', '--encoding=UTF8')
+        # The disposable runner may lack write access to the system socket directory.
+        # All fixture connections use loopback TCP, so disable Unix sockets.
+        with (data / 'postgresql.conf').open('a', encoding='utf-8') as config:
+            config.write("\nunix_socket_directories = ''\n")
         pg('pg_ctl', '-D', data, '-l', Path(tmp)/'postgres.log', '-o', f'-h 127.0.0.1 -p {port}', '-w', 'start')
         try:
             with psycopg.connect(host='127.0.0.1',port=port,user='pilot_test_admin',dbname='postgres',autocommit=True,connect_timeout=5) as db:
+                assert db.execute("SHOW unix_socket_directories").fetchone() == ('',)
                 db.execute((ROOT/'supabase/tests/auth-fixture.sql').read_text())
                 for migration in sorted((ROOT/'supabase/migrations').glob('*.sql')):
                     db.execute(migration.read_text(encoding='utf-8'))
