@@ -1,5 +1,13 @@
 -- TEST ONLY: minimal Auth contract for isolated PostgreSQL policy tests.
 -- Not a replacement for Supabase Auth/GoTrue or managed integration evidence.
+do $$
+begin
+  if session_user <> 'pilot_test_admin' or current_database() <> 'postgres'
+     or inet_server_addr() is distinct from inet '127.0.0.1'
+     or to_regnamespace('auth') is not null then
+    raise exception 'Auth fixture requires a fresh disposable loopback cluster';
+  end if;
+end $$;
 create role anon nologin;
 create role authenticated nologin;
 create schema auth;

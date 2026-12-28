@@ -13,7 +13,27 @@ BIN = Path(os.environ.get('PG_BIN', ROOT / '.runtime/postgresql/pgsql/bin'))
 SUFFIX = '.exe' if os.name == 'nt' else ''
 FLAGS = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
 
+def require_disposable_cluster(db, data, port):
+    # Check the server itself before any fixture, migration or destructive test.
+    identity = db.execute("""
+        select host(inet_server_addr()), inet_server_port(), current_database(), session_user,
+               current_setting('listen_addresses'), current_setting('unix_socket_directories'),
+               current_setting('data_directory')
+    """).fetchone()
+    if (identity is None or
+            identity[:-1] != ('127.0.0.1', port, 'postgres', 'pilot_test_admin', '127.0.0.1', '') or
+            Path(identity[-1]).resolve(strict=True) != data.resolve(strict=True)):
+        raise RuntimeError('Refusing SQL outside the disposable pilot cluster')
+
 def run():
+    # libpq can route even an explicit host through PGHOSTADDR or a service file.
+    if any(os.environ.get(key) for key in (
+        'PGHOST', 'PGHOSTADDR', 'PGPORT', 'PGDATABASE', 'PGUSER', 'PGSERVICE',
+        'PGSERVICEFILE', 'PGOPTIONS', 'DATABASE_URL', 'SUPABASE_DB_URL',
+    )):
+        raise RuntimeError('Refusing inherited database settings for isolated tests')
+    if not __debug__:
+        raise RuntimeError('The SQL harness requires assertions enabled')
     with tempfile.TemporaryDirectory(prefix='pilot-security-') as tmp:
         data = Path(tmp) / 'data'
         def pg(name, *args):
@@ -28,8 +48,10 @@ def run():
             config.write("\nunix_socket_directories = ''\n")
         pg('pg_ctl', '-D', data, '-l', Path(tmp)/'postgres.log', '-o', f'-h 127.0.0.1 -p {port}', '-w', 'start')
         try:
-            with psycopg.connect(host='127.0.0.1',port=port,user='pilot_test_admin',dbname='postgres',autocommit=True,connect_timeout=5) as db:
-                assert db.execute("SHOW unix_socket_directories").fetchone() == ('',)
+            with psycopg.connect(host='127.0.0.1',hostaddr='127.0.0.1',port=port,user='pilot_test_admin',dbname='postgres',autocommit=True,connect_timeout=5) as db:
+                require_disposable_cluster(db, data, port)
+                if db.execute("select to_regnamespace('auth'), to_regclass('public.profiles')").fetchone() != (None, None):
+                    raise RuntimeError('Expected an empty pilot schema before fixtures')
                 db.execute((ROOT/'supabase/tests/auth-fixture.sql').read_text())
                 def release_check(name):
                     return db.execute((ROOT / 'supabase/checks' / name).read_text()).fetchone() == (True,)
@@ -47,11 +69,12 @@ def run():
                     db.execute('grant execute on function public.get_due_reminders(timestamptz,uuid,integer) to anon')
                     assert not release_check('009_postflight.sql')
                 assert release_check('009_postflight.sql')
-                tests(db)
+                tests(db, data, port)
         finally:
             pg('pg_ctl', '-D', data, '-m', 'fast', '-w', 'stop')
 
-def tests(db):
+def tests(db, data, port):
+    require_disposable_cluster(db, data, port)
     passed = []
     def check(name, condition):
         assert condition, name
