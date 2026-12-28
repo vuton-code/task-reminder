@@ -38,6 +38,7 @@ jobs:
             /web/*.config.ts
             /web/eslint.config.js
             /web/tsconfig.json
+            /ops/test_pilot_isolation.py
             /ops/test_pilot_security.py
             /ops/pilot_*checks.py
             /supabase/migrations/*.sql
@@ -74,12 +75,13 @@ jobs:
           pnpm run build
           pnpm run check:build
 
-      - name: Verify SQL, RLS and RPCs in a disposable loopback cluster
+      - name: Verify isolation safeguards, SQL, RLS and RPCs in a disposable loopback cluster
         working-directory: .
         run: |
           python3 -m venv "$RUNNER_TEMP/pilot-db"
           py="$RUNNER_TEMP/pilot-db/bin/python"
           "$py" -m pip install --only-binary=:all: --no-deps psycopg==3.3.9 psycopg-binary==3.3.9 typing-extensions==4.16.0
+          "$py" ops/test_pilot_isolation.py
           export PG_BIN="$(pg_config --bindir)"
           test -x "$PG_BIN/initdb"
           "$py" ops/test_pilot_security.py
